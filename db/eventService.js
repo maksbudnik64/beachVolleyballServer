@@ -115,6 +115,32 @@ export async function getEvents(typeFilter = null) {
     `;
 
     const [rows] = await pool.query(query, params);
+    
+    // Для турниров заменяем participantCount на количество команд
+    const tournamentEventIds = rows
+        .filter(r => r.eventType === 'tournament')
+        .map(r => r.eventId);
+    
+    if (tournamentEventIds.length > 0) {
+        const [teamCounts] = await pool.query(`
+            SELECT eventId, COUNT(*) as teamCount
+            FROM teams
+            WHERE eventId IN (?)
+            GROUP BY eventId
+        `, [tournamentEventIds]);
+        
+        const teamCountMap = {};
+        teamCounts.forEach(tc => {
+            teamCountMap[tc.eventId] = tc.teamCount;
+        });
+        
+        rows.forEach(row => {
+            if (row.eventType === 'tournament') {
+                row.participantCount = teamCountMap[row.eventId] || 0;
+            }
+        });
+    }
+    
     return rows;
 }
 

@@ -64,7 +64,7 @@ async function promoteFromWaitlist(eventId) {
             const teamId = waitlistedTeams[0].teamId;
             await connection.query(
                 `UPDATE eventparticipants ep
-                 JOIN teamPlayers tp ON tp.userId = ep.userId AND tp.teamId = ?
+                 JOIN teamplayers tp ON tp.userId = ep.userId AND tp.teamId = ?
                  SET ep.status = 'confirmed'
                  WHERE ep.eventId = ? AND ep.status = 'waitlist'`,
                 [teamId, eventId]

@@ -1,15 +1,18 @@
 import pool from './pool.js';
 import webpush from 'web-push';
+import dotenv from 'dotenv';
 
 // ==================== VAPID ключи для push-уведомлений ====================
 
+dotenv.config();
+
 const vapidKeys = {
-    publicKey: 'BA-yiyExjgCju6zua_tX6jCj7Peg-nvlHT-DgK7t0DW8WywNViFrBnTlD7onibvFo_t-XF5S78Abg-lCJWC9jBk',
-    privateKey: 'n0hwg8RQwO8QL7rFIgevuD_EsF-JiSaAEff2D8oenhc'
+    publicKey: process.env.VAPID_PUBLIC_KEY,
+    privateKey: process.env.VAPID_PRIVATE_KEY
 };
 
 webpush.setVapidDetails(
-    'mailto:your-email@example.com',
+    process.env.VAPID_EMAIL || 'mailto:your-email@example.com',
     vapidKeys.publicKey,
     vapidKeys.privateKey
 );
@@ -23,7 +26,7 @@ export async function getSubscribersForEvent(eventId) {
     const [rows] = await pool.query(
         `SELECT u.userId, u.pushSubscription, u.name, u.surname
          FROM users u
-         JOIN eventParticipants ep ON ep.userId = u.userId
+         JOIN eventparticipants ep ON ep.userId = u.userId
          WHERE ep.eventId = ? 
          AND u.notificationsEnabled = TRUE 
          AND u.pushSubscription IS NOT NULL`,

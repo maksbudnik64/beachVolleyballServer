@@ -69,7 +69,7 @@ export async function getTournamentBracket(eventId) {
         if (row.team1Id) {
             const [players1] = await pool.query(
                 `SELECT u.userId, u.name, u.surname 
-                 FROM teamPlayers tp 
+                 FROM teamplayers tp 
                  JOIN users u ON u.userId = tp.userId 
                  WHERE tp.teamId = ?`,
                 [row.team1Id]
@@ -80,7 +80,7 @@ export async function getTournamentBracket(eventId) {
         if (row.team2Id) {
             const [players2] = await pool.query(
                 `SELECT u.userId, u.name, u.surname 
-                 FROM teamPlayers tp 
+                 FROM teamplayers tp 
                  JOIN users u ON u.userId = tp.userId 
                  WHERE tp.teamId = ?`,
                 [row.team2Id]

@@ -96,7 +96,7 @@ export async function getEvents(typeFilter = null) {
         FROM events e
         JOIN users u ON u.userId = e.creatorId
         LEFT JOIN tournaments t ON t.eventId = e.eventId
-        LEFT JOIN eventParticipants ep ON ep.eventId = e.eventId AND ep.status = 'confirmed'
+        LEFT JOIN eventparticipants ep ON ep.eventId = e.eventId AND ep.status = 'confirmed'
         WHERE 1=1
     `;
     const params = [];
@@ -137,7 +137,7 @@ export async function getEventById(eventId) {
          FROM events e
          JOIN users u ON u.userId = e.creatorId
          LEFT JOIN tournaments t ON t.eventId = e.eventId
-         LEFT JOIN eventParticipants ep ON ep.eventId = e.eventId AND ep.status = 'confirmed'
+         LEFT JOIN eventparticipants ep ON ep.eventId = e.eventId AND ep.status = 'confirmed'
          WHERE e.eventId = ?
          GROUP BY e.eventId`,
         [eventId]

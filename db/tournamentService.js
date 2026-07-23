@@ -248,13 +248,13 @@ export async function deleteTournament(eventId) {
         // Удаление в правильном порядке (сначала зависимые записи)
         await connection.query('DELETE FROM matches WHERE eventId = ?', [eventId]);
         await connection.query(
-            `DELETE tp FROM teamPlayers tp
+            `DELETE tp FROM teamplayers tp
              JOIN teams t ON t.teamId = tp.teamId
              WHERE t.eventId = ?`,
             [eventId]
         );
         await connection.query('DELETE FROM teams WHERE eventId = ?', [eventId]);
-        await connection.query('DELETE FROM eventParticipants WHERE eventId = ?', [eventId]);
+        await connection.query('DELETE FROM eventparticipants WHERE eventId = ?', [eventId]);
         await connection.query('DELETE FROM tournaments WHERE eventId = ?', [eventId]);
         await connection.query('DELETE FROM events WHERE eventId = ?', [eventId]);
 

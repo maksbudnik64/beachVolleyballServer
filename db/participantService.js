@@ -25,7 +25,7 @@ async function promoteFromWaitlist(eventId) {
         if (!event) return;
 
         const [[{ cnt }]] = await connection.query(
-            `SELECT COUNT(*) as cnt FROM eventParticipants 
+            `SELECT COUNT(*) as cnt FROM eventparticipants 
              WHERE eventId = ? AND status = 'confirmed'`,
             [eventId]
         );
@@ -34,7 +34,7 @@ async function promoteFromWaitlist(eventId) {
 
         // Поиск первого в очереди индивидуального участника
         const [waitlisted] = await connection.query(
-            `SELECT userId FROM eventParticipants 
+            `SELECT userId FROM eventparticipants 
              WHERE eventId = ? AND status = 'waitlist' 
              ORDER BY joinedAt ASC LIMIT 1`,
             [eventId]
@@ -42,7 +42,7 @@ async function promoteFromWaitlist(eventId) {
 
         if (waitlisted.length > 0) {
             await connection.query(
-                `UPDATE eventParticipants SET status = 'confirmed' 
+                `UPDATE eventparticipants SET status = 'confirmed' 
                  WHERE eventId = ? AND userId = ?`,
                 [eventId, waitlisted[0].userId]
             );
@@ -54,7 +54,7 @@ async function promoteFromWaitlist(eventId) {
         const [waitlistedTeams] = await connection.query(
             `SELECT DISTINCT t.teamId FROM teams t
              JOIN teamPlayers tp ON tp.teamId = t.teamId
-             JOIN eventParticipants ep ON ep.userId = tp.userId AND ep.eventId = t.eventId
+             JOIN eventparticipants ep ON ep.userId = tp.userId AND ep.eventId = t.eventId
              WHERE t.eventId = ? AND ep.status = 'waitlist'
              ORDER BY t.createdAt ASC LIMIT 1`,
             [eventId]
@@ -63,7 +63,7 @@ async function promoteFromWaitlist(eventId) {
         if (waitlistedTeams.length > 0) {
             const teamId = waitlistedTeams[0].teamId;
             await connection.query(
-                `UPDATE eventParticipants ep
+                `UPDATE eventparticipants ep
                  JOIN teamPlayers tp ON tp.userId = ep.userId AND tp.teamId = ?
                  SET ep.status = 'confirmed'
                  WHERE ep.eventId = ? AND ep.status = 'waitlist'`,
@@ -89,7 +89,7 @@ export async function getUserStatuses(userId, eventIds) {
     if (!eventIds || eventIds.length === 0) return [];
     const placeholders = eventIds.map(() => '?').join(',');
     const [rows] = await pool.query(
-        `SELECT eventId, status FROM eventParticipants 
+        `SELECT eventId, status FROM eventparticipants 
          WHERE userId = ? AND eventId IN (${placeholders})`,
         [userId, ...eventIds]
     );
@@ -102,7 +102,7 @@ export async function getUserStatuses(userId, eventIds) {
 export async function getAllEventParticipants(eventId) {
     const [rows] = await pool.query(
         `SELECT ep.status, u.userId, u.name, u.surname
-         FROM eventParticipants ep
+         FROM eventparticipants ep
          JOIN users u ON u.userId = ep.userId
          WHERE ep.eventId = ?
          ORDER BY FIELD(ep.status, 'confirmed', 'maybe', 'declined', 'waitlist', 'blocked'), u.name`,
@@ -117,7 +117,7 @@ export async function getAllEventParticipants(eventId) {
 export async function getEventParticipants(eventId) {
     const [rows] = await pool.query(
         `SELECT u.userId, u.name, u.surname
-         FROM eventParticipants ep
+         FROM eventparticipants ep
          JOIN users u ON u.userId = ep.userId
          WHERE ep.eventId = ? AND ep.status = 'confirmed'
          ORDER BY u.name`,
@@ -134,7 +134,7 @@ export async function upsertParticipation(eventId, userId, status) {
     // Удаление участия
     if (status === 'none') {
         await pool.query(
-            'DELETE FROM eventParticipants WHERE eventId = ? AND userId = ?', 
+            'DELETE FROM eventparticipants WHERE eventId = ? AND userId = ?', 
             [eventId, userId]
         );
         await promoteFromWaitlist(eventId);
@@ -157,7 +157,7 @@ export async function upsertParticipation(eventId, userId, status) {
             }
 
             const [[{ cnt }]] = await connection.query(
-                `SELECT COUNT(*) as cnt FROM eventParticipants 
+                `SELECT COUNT(*) as cnt FROM eventparticipants 
                  WHERE eventId = ? AND status = 'confirmed' AND userId != ?`,
                 [eventId, userId]
             );
@@ -169,24 +169,24 @@ export async function upsertParticipation(eventId, userId, status) {
         }
 
         const [[oldRecord]] = await connection.query(
-            'SELECT status FROM eventParticipants WHERE eventId = ? AND userId = ?',
+            'SELECT status FROM eventparticipants WHERE eventId = ? AND userId = ?',
             [eventId, userId]
         );
         const oldStatus = oldRecord ? oldRecord.status : null;
 
         const [existing] = await connection.query(
-            'SELECT * FROM eventParticipants WHERE eventId = ? AND userId = ?',
+            'SELECT * FROM eventparticipants WHERE eventId = ? AND userId = ?',
             [eventId, userId]
         );
 
         if (existing.length > 0) {
             await connection.query(
-                'UPDATE eventParticipants SET status = ? WHERE eventId = ? AND userId = ?',
+                'UPDATE eventparticipants SET status = ? WHERE eventId = ? AND userId = ?',
                 [status, eventId, userId]
             );
         } else {
             await connection.query(
-                'INSERT INTO eventParticipants (eventId, userId, status) VALUES (?, ?, ?)',
+                'INSERT INTO eventparticipants (eventId, userId, status) VALUES (?, ?, ?)',
                 [eventId, userId, status]
             );
         }
@@ -247,7 +247,7 @@ export async function upsertParticipation(eventId, userId, status) {
 export async function getApplications(eventId) {
     const [rows] = await pool.query(
         `SELECT ep.userId, u.name, u.surname, ep.status
-         FROM eventParticipants ep
+         FROM eventparticipants ep
          JOIN users u ON u.userId = ep.userId
          WHERE ep.eventId = ? AND ep.status = 'application'`,
         [eventId]
@@ -272,7 +272,7 @@ export async function updateApplicationStatus(eventId, userId, organizerId, stat
     }
 
     const [result] = await pool.query(
-        `UPDATE eventParticipants SET status = ? WHERE eventId = ? AND userId = ? AND status = 'application'`,
+        `UPDATE eventparticipants SET status = ? WHERE eventId = ? AND userId = ? AND status = 'application'`,
         [status, eventId, userId]
     );
 
@@ -389,7 +389,7 @@ export async function registerTeam(eventId, userId, partners, initialStatus = 'c
 
         // Проверка на уже зарегистрированных участников
         const [existing] = await connection.query(
-            'SELECT userId FROM eventParticipants WHERE eventId = ? AND userId = ?',
+            'SELECT userId FROM eventparticipants WHERE eventId = ? AND userId = ?',
             [eventId, userId]
         );
         if (existing.length > 0) {
@@ -399,7 +399,7 @@ export async function registerTeam(eventId, userId, partners, initialStatus = 'c
 
         for (const partnerId of partners) {
             const [partnerExisting] = await connection.query(
-                'SELECT userId FROM eventParticipants WHERE eventId = ? AND userId = ?',
+                'SELECT userId FROM eventparticipants WHERE eventId = ? AND userId = ?',
                 [eventId, partnerId]
             );
             if (partnerExisting.length > 0) {
@@ -417,14 +417,14 @@ export async function registerTeam(eventId, userId, partners, initialStatus = 'c
 
         for (const memberId of allMemberIds) {
             await connection.query(
-                'INSERT INTO teamPlayers (teamId, userId) VALUES (?, ?)',
+                'INSERT INTO teamplayers (teamId, userId) VALUES (?, ?)',
                 [teamId, memberId]
             );
         }
 
         for (const memberId of allMemberIds) {
             await connection.query(
-                'INSERT INTO eventParticipants (eventId, userId, status) VALUES (?, ?, ?)',
+                'INSERT INTO eventparticipants (eventId, userId, status) VALUES (?, ?, ?)',
                 [eventId, memberId, initialStatus]
             );
         }
@@ -491,9 +491,9 @@ export async function getEventTeams(eventId) {
         for (const team of teams) {
             const [players] = await connection.query(
                 `SELECT u.userId, u.name, u.surname, ep.status
-                 FROM teamPlayers tp
+                 FROM teamplayers tp
                  JOIN users u ON u.userId = tp.userId
-                 LEFT JOIN eventParticipants ep ON ep.eventId = ? AND ep.userId = u.userId
+                 LEFT JOIN eventparticipants ep ON ep.eventId = ? AND ep.userId = u.userId
                  WHERE tp.teamId = ?`,
                 [eventId, team.teamId]
             );
@@ -524,8 +524,8 @@ export async function getEventTeams(eventId) {
  */
 export async function updateTeamStatus(eventId, teamId, status) {
     await pool.query(
-        `UPDATE eventParticipants ep
-         JOIN teamPlayers tp ON tp.userId = ep.userId AND tp.teamId = ?
+        `UPDATE eventparticipants ep
+         JOIN teamplayers tp ON tp.userId = ep.userId AND tp.teamId = ?
          SET ep.status = ?
          WHERE ep.eventId = ? AND tp.teamId = ?`,
         [teamId, status, eventId, teamId]
@@ -541,7 +541,7 @@ export async function removeWholeTeam(eventId, userId) {
         await connection.beginTransaction();
 
         const [teamRows] = await connection.query(
-            `SELECT tp.teamId FROM teamPlayers tp
+            `SELECT tp.teamId FROM teamplayers tp
              JOIN teams t ON t.teamId = tp.teamId
              WHERE t.eventId = ? AND tp.userId = ?`,
             [eventId, userId]
@@ -549,18 +549,18 @@ export async function removeWholeTeam(eventId, userId) {
 
         if (teamRows.length === 0) {
             await connection.query(
-                'DELETE FROM eventParticipants WHERE eventId = ? AND userId = ?', 
+                'DELETE FROM eventparticipants WHERE eventId = ? AND userId = ?', 
                 [eventId, userId]
             );
         } else {
             const teamId = teamRows[0].teamId;
             await connection.query(
-                `DELETE ep FROM eventParticipants ep
-                 JOIN teamPlayers tp ON tp.userId = ep.userId AND tp.teamId = ?
+                `DELETE ep FROM eventparticipants ep
+                 JOIN teamplayers tp ON tp.userId = ep.userId AND tp.teamId = ?
                  WHERE ep.eventId = ?`,
                 [teamId, eventId]
             );
-            await connection.query('DELETE FROM teamPlayers WHERE teamId = ?', [teamId]);
+            await connection.query('DELETE FROM teamplayers WHERE teamId = ?', [teamId]);
             await connection.query('DELETE FROM teams WHERE teamId = ?', [teamId]);
         }
 

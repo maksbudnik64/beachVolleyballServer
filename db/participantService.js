@@ -53,7 +53,7 @@ async function promoteFromWaitlist(eventId) {
         // Поиск первой команды в листе ожидания
         const [waitlistedTeams] = await connection.query(
             `SELECT DISTINCT t.teamId FROM teams t
-             JOIN teamPlayers tp ON tp.teamId = t.teamId
+             JOIN teamplayers tp ON tp.teamId = t.teamId
              JOIN eventparticipants ep ON ep.userId = tp.userId AND ep.eventId = t.eventId
              WHERE t.eventId = ? AND ep.status = 'waitlist'
              ORDER BY t.createdAt ASC LIMIT 1`,

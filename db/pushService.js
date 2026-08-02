@@ -95,13 +95,13 @@ export async function sendPushNotification(subscription, payload) {
         );
         return { success: true };
     } catch (error) {
-        console.error('Error sending notification:', error);
-        
-        // Удаление невалидной подписки
         if (error.statusCode === 410 || error.statusCode === 404) {
             await deleteInvalidSubscription(subscription);
+            console.log(`🧹 Удалена невалидная подписка (${error.statusCode})`);
+            return { success: false, error: 'Subscription expired' };
         }
         
+        console.error('❌ Ошибка отправки уведомления:', error.statusCode, error.body);
         return { success: false, error: error.message };
     }
 }

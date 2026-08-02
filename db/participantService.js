@@ -3,7 +3,8 @@ import {
     getSubscribersForEvent, 
     sendNotificationsToUsers, 
     getEventOrganizer,
-    sendNotificationToAll
+    sendNotificationToAll,
+    sendPushNotification
 } from './pushService.js';
 
 // ==================== Сервис управления участниками ====================
@@ -78,6 +79,31 @@ async function promoteFromWaitlist(eventId) {
     } finally {
         connection.release();
     }
+}
+
+/**
+ * Получение названия команды по teamId
+ */
+async function getTeamName(teamId) {
+    const [rows] = await pool.query(
+        `SELECT u.name, u.surname 
+         FROM teamplayers tp 
+         JOIN users u ON u.userId = tp.userId 
+         WHERE tp.teamId = ?`,
+        [teamId]
+    );
+    return rows.map(p => p.surname).join(' · ') || `Команда #${teamId}`;
+}
+
+/**
+ * Получение userId всех участников команды
+ */
+async function getTeamMemberIds(teamId) {
+    const [rows] = await pool.query(
+        'SELECT userId FROM teamplayers WHERE teamId = ?',
+        [teamId]
+    );
+    return rows.map(r => r.userId);
 }
 
 // -------------------- Участники --------------------
@@ -208,15 +234,15 @@ export async function upsertParticipation(eventId, userId, status) {
                     );
                     const userName = userInfo[0] 
                         ? `${userInfo[0].name} ${userInfo[0].surname}`
-                        : 'User';
+                        : 'Пользователь';
                     
                     const subscribers = await getSubscribersForEvent(eventId);
                     const filteredSubscribers = subscribers.filter(s => s.userId !== userId);
                     
                     if (filteredSubscribers.length > 0) {
                         await sendNotificationsToUsers(filteredSubscribers, {
-                            title: '👤 New participant!',
-                            body: `${userName} signed up for "${eventInfo[0].title}"`,
+                            title: '👤 Новый участник!',
+                            body: `${userName} записался(ась) на "${eventInfo[0].title}"`,
                             url: `/events.html`,
                             eventId: eventId
                         });
@@ -257,7 +283,8 @@ export async function getApplications(eventId) {
 
 /**
  * Обновление статуса заявки (подтверждение/отклонение)
- * Отправляет уведомления при подтверждении
+ * - При подтверждении: уведомляет команду о подтверждении, остальных участников о новой команде
+ * - При отклонении: уведомляет только команду об отклонении
  */
 export async function updateApplicationStatus(eventId, userId, organizerId, status) {
     const [rows] = await pool.query(
@@ -280,44 +307,134 @@ export async function updateApplicationStatus(eventId, userId, organizerId, stat
         return { success: false, message: 'Application not found or already processed' };
     }
 
-    // Уведомления при подтверждении заявки
-    if (status === 'confirmed') {
-        try {
-            const [userInfo] = await pool.query(
-                'SELECT name, surname FROM users WHERE userId = ?',
-                [userId]
+    const eventTitle = rows[0].title;
+
+    try {
+        if (status === 'confirmed') {
+            // Найти команду пользователя
+            const [teamRows] = await pool.query(
+                `SELECT tp.teamId FROM teamplayers tp
+                 JOIN teams t ON t.teamId = tp.teamId
+                 WHERE t.eventId = ? AND tp.userId = ?`,
+                [eventId, userId]
             );
-            const userName = userInfo[0] 
-                ? `${userInfo[0].name} ${userInfo[0].surname}`
-                : 'User';
-            
-            const organizer = await getEventOrganizer(eventId);
-            
-            if (organizer && organizer.notificationsEnabled && organizer.userId !== organizerId) {
-                await sendNotificationsToUsers([organizer], {
-                    title: '✅ Application confirmed!',
-                    body: `Application from ${userName} for "${rows[0].title}" confirmed`,
-                    url: `/events.html`,
-                    eventId: eventId
-                });
+
+            if (teamRows.length > 0) {
+                const teamId = teamRows[0].teamId;
+                const teamMemberIds = await getTeamMemberIds(teamId);
+                const teamName = await getTeamName(teamId);
+
+                // Уведомление команде о подтверждении заявки
+                const [teamMembers] = await pool.query(
+                    `SELECT userId, pushSubscription, notificationsEnabled, name, surname 
+                     FROM users WHERE userId IN (?)`,
+                    [teamMemberIds]
+                );
+
+                for (const member of teamMembers) {
+                    if (member.pushSubscription && member.notificationsEnabled) {
+                        await sendPushNotification(member.pushSubscription, {
+                            title: '✅ Заявка принята!',
+                            body: `Ваша заявка на участие в "${eventTitle}" подтверждена`,
+                            url: `/activeTournament.html?id=${eventId}`,
+                            eventId: eventId
+                        });
+                    }
+                }
+
+                // Уведомление остальным участникам о новой команде
+                const subscribers = await getSubscribersForEvent(eventId);
+                const filteredSubscribers = subscribers.filter(s => 
+                    !teamMemberIds.includes(s.userId) && s.userId !== organizerId
+                );
+
+                if (filteredSubscribers.length > 0) {
+                    await sendNotificationsToUsers(filteredSubscribers, {
+                        title: '🏐 Новая команда!',
+                        body: `Команда "${teamName}" присоединилась к "${eventTitle}"`,
+                        url: `/activeTournament.html?id=${eventId}`,
+                        eventId: eventId
+                    });
+                }
+            } else {
+                // Индивидуальная заявка
+                const [userInfo] = await pool.query(
+                    'SELECT name, surname, pushSubscription, notificationsEnabled FROM users WHERE userId = ?',
+                    [userId]
+                );
+
+                if (userInfo[0] && userInfo[0].pushSubscription && userInfo[0].notificationsEnabled) {
+                    await sendPushNotification(userInfo[0].pushSubscription, {
+                        title: '✅ Заявка принята!',
+                        body: `Ваша заявка на "${eventTitle}" подтверждена`,
+                        url: `/events.html`,
+                        eventId: eventId
+                    });
+                }
+
+                // Уведомление остальным о новом участнике
+                const userName = userInfo[0] ? `${userInfo[0].name} ${userInfo[0].surname}` : 'Пользователь';
+                const subscribers = await getSubscribersForEvent(eventId);
+                const filteredSubscribers = subscribers.filter(s => 
+                    s.userId !== userId && s.userId !== organizerId
+                );
+
+                if (filteredSubscribers.length > 0) {
+                    await sendNotificationsToUsers(filteredSubscribers, {
+                        title: '👤 Новый участник!',
+                        body: `${userName} присоединился(ась) к "${eventTitle}"`,
+                        url: `/events.html`,
+                        eventId: eventId
+                    });
+                }
             }
-            
-            const subscribers = await getSubscribersForEvent(eventId);
-            const filteredSubscribers = subscribers.filter(s => 
-                s.userId !== userId && s.userId !== organizerId
+        } else if (status === 'declined') {
+            // Отклонение заявки — уведомляем только команду/пользователя
+            const [teamRows] = await pool.query(
+                `SELECT tp.teamId FROM teamplayers tp
+                 JOIN teams t ON t.teamId = tp.teamId
+                 WHERE t.eventId = ? AND tp.userId = ?`,
+                [eventId, userId]
             );
-            
-            if (filteredSubscribers.length > 0) {
-                await sendNotificationsToUsers(filteredSubscribers, {
-                    title: '👤 New participant!',
-                    body: `${userName} joined "${rows[0].title}"`,
-                    url: `/event.html?id=${eventId}`,
-                    eventId: eventId
-                });
+
+            if (teamRows.length > 0) {
+                const teamId = teamRows[0].teamId;
+                const teamMemberIds = await getTeamMemberIds(teamId);
+
+                const [teamMembers] = await pool.query(
+                    `SELECT userId, pushSubscription, notificationsEnabled 
+                     FROM users WHERE userId IN (?)`,
+                    [teamMemberIds]
+                );
+
+                for (const member of teamMembers) {
+                    if (member.pushSubscription && member.notificationsEnabled) {
+                        await sendPushNotification(member.pushSubscription, {
+                            title: '❌ Заявка отклонена',
+                            body: `Ваша заявка на "${eventTitle}" отклонена организатором`,
+                            url: `/events.html`,
+                            eventId: eventId
+                        });
+                    }
+                }
+            } else {
+                const [userInfo] = await pool.query(
+                    'SELECT pushSubscription, notificationsEnabled FROM users WHERE userId = ?',
+                    [userId]
+                );
+
+                if (userInfo[0] && userInfo[0].pushSubscription && userInfo[0].notificationsEnabled) {
+                    await sendPushNotification(userInfo[0].pushSubscription, {
+                        title: '❌ Заявка отклонена',
+                        body: `Ваша заявка на "${eventTitle}" отклонена организатором`,
+                        url: `/events.html`,
+                        eventId: eventId
+                    });
+                }
             }
-        } catch (pushError) {
-            console.error('Error sending application confirmation notifications:', pushError);
         }
+    } catch (pushError) {
+        console.error('Error sending application status notifications:', pushError);
     }
 
     return { success: true };
@@ -327,24 +444,31 @@ export async function updateApplicationStatus(eventId, userId, organizerId, stat
 
 /**
  * Регистрация команды в турнире с проверкой гендерных ограничений
+ * - Если заявка (application): уведомляет только создателя события
+ * - Если подтверждена (confirmed): уведомляет всех подписчиков
  */
 export async function registerTeam(eventId, userId, partners, initialStatus = 'confirmed') {
     const connection = await pool.getConnection();
     try {
         await connection.beginTransaction();
 
-        // Получение типа турнира для гендерной проверки
-        const [tournamentRows] = await connection.query(
-            `SELECT t.gender FROM tournaments t WHERE t.eventId = ?`,
+        // Получение типа турнира и accessType для гендерной проверки
+        const [eventRows] = await connection.query(
+            `SELECT e.accessType, e.title, e.creatorId, t.gender 
+             FROM events e
+             LEFT JOIN tournaments t ON t.eventId = e.eventId
+             WHERE e.eventId = ?`,
             [eventId]
         );
         
-        if (tournamentRows.length === 0) {
+        if (eventRows.length === 0) {
             await connection.rollback();
             return { success: false, message: 'Tournament not found' };
         }
         
-        const tournamentGender = tournamentRows[0].gender;
+        const event = eventRows[0];
+        const tournamentGender = event.gender;
+        const accessType = event.accessType;
 
         // Проверка пола участников
         const allMemberIds = [userId, ...partners];
@@ -365,25 +489,27 @@ export async function registerTeam(eventId, userId, partners, initialStatus = 'c
         const males = genders.filter(g => g === 'male').length;
         const females = genders.filter(g => g === 'female').length;
         
-        // Гендерные проверки
-        if (tournamentGender === 'Мужской' && females > 0) {
-            await connection.rollback();
-            return { success: false, message: 'Only men can participate in men\'s tournament' };
-        }
-        
-        if (tournamentGender === 'Женский' && males > 0) {
-            await connection.rollback();
-            return { success: false, message: 'Only women can participate in women\'s tournament' };
-        }
-        
-        if (tournamentGender === 'Миксты') {
-            if (males < 1) {
+        // Гендерные проверки (только если пол турнира указан и не "Любой")
+        if (tournamentGender && tournamentGender !== 'Любой') {
+            if (tournamentGender === 'Мужской' && females > 0) {
                 await connection.rollback();
-                return { success: false, message: 'Mixed tournament requires at least one man' };
+                return { success: false, message: 'Only men can participate in men\'s tournament' };
             }
-            if (females < 1) {
+            
+            if (tournamentGender === 'Женский' && males > 0) {
                 await connection.rollback();
-                return { success: false, message: 'Mixed tournament requires at least one woman' };
+                return { success: false, message: 'Only women can participate in women\'s tournament' };
+            }
+            
+            if (tournamentGender === 'Миксты') {
+                if (males < 1) {
+                    await connection.rollback();
+                    return { success: false, message: 'Mixed tournament requires at least one man' };
+                }
+                if (females < 1) {
+                    await connection.rollback();
+                    return { success: false, message: 'Mixed tournament requires at least one woman' };
+                }
             }
         }
 
@@ -431,38 +557,45 @@ export async function registerTeam(eventId, userId, partners, initialStatus = 'c
 
         await connection.commit();
 
-        // Уведомления о регистрации команды
-        if (initialStatus === 'confirmed') {
-            try {
-                const [eventInfo] = await pool.query(
-                    'SELECT title, creatorId FROM events WHERE eventId = ?',
-                    [eventId]
+        // Уведомления
+        try {
+            const [membersInfo] = await pool.query(
+                `SELECT name, surname, userId FROM users WHERE userId IN (?)`,
+                [allMemberIds]
+            );
+            const memberNames = membersInfo.map(m => m.surname).join(' · ');
+            const memberIds = membersInfo.map(m => m.userId);
+
+            if (initialStatus === 'application') {
+                // Заявка — уведомляем только создателя события
+                const organizer = await getEventOrganizer(eventId);
+                
+                if (organizer && organizer.pushSubscription && organizer.notificationsEnabled) {
+                    await sendPushNotification(organizer.pushSubscription, {
+                        title: '📋 Новая заявка на турнир',
+                        body: `Команда "${memberNames}" подала заявку на "${event.title}"`,
+                        url: `/activeTournament.html?id=${eventId}`,
+                        eventId: eventId
+                    });
+                }
+            } else {
+                // Подтвержденная регистрация — уведомляем всех подписчиков
+                const subscribers = await getSubscribersForEvent(eventId);
+                const filteredSubscribers = subscribers.filter(s => 
+                    !memberIds.includes(s.userId)
                 );
                 
-                if (eventInfo.length > 0) {
-                    const [membersInfo] = await pool.query(
-                        `SELECT name, surname FROM users WHERE userId IN (?)`,
-                        [allMemberIds]
-                    );
-                    const memberNames = membersInfo.map(m => `${m.name} ${m.surname}`).join(', ');
-                    
-                    const subscribers = await getSubscribersForEvent(eventId);
-                    const filteredSubscribers = subscribers.filter(s => 
-                        !allMemberIds.includes(s.userId)
-                    );
-                    
-                    if (filteredSubscribers.length > 0) {
-                        await sendNotificationsToUsers(filteredSubscribers, {
-                            title: '🏐 New team!',
-                            body: `Team (${memberNames}) registered for "${eventInfo[0].title}"`,
-                            url: `/tournament.html?id=${eventId}`,
-                            eventId: eventId
-                        });
-                    }
+                if (filteredSubscribers.length > 0) {
+                    await sendNotificationsToUsers(filteredSubscribers, {
+                        title: '🏐 Новая команда!',
+                        body: `Команда "${memberNames}" зарегистрировалась на "${event.title}"`,
+                        url: `/activeTournament.html?id=${eventId}`,
+                        eventId: eventId
+                    });
                 }
-            } catch (pushError) {
-                console.error('Error sending team registration notifications:', pushError);
             }
+        } catch (pushError) {
+            console.error('Error sending team registration notifications:', pushError);
         }
 
         return { success: true, message: 'Team registered successfully' };
@@ -521,6 +654,7 @@ export async function getEventTeams(eventId) {
 
 /**
  * Обновление статуса команды
+ * - При блокировке: уведомляет участников команды
  */
 export async function updateTeamStatus(eventId, teamId, status) {
     await pool.query(
@@ -530,6 +664,37 @@ export async function updateTeamStatus(eventId, teamId, status) {
          WHERE ep.eventId = ? AND tp.teamId = ?`,
         [teamId, status, eventId, teamId]
     );
+
+    // Уведомления при блокировке команды
+    if (status === 'blocked') {
+        try {
+            const [eventInfo] = await pool.query(
+                'SELECT title FROM events WHERE eventId = ?',
+                [eventId]
+            );
+            const eventTitle = eventInfo[0]?.title || 'турнире';
+
+            const teamMemberIds = await getTeamMemberIds(teamId);
+            const [teamMembers] = await pool.query(
+                `SELECT userId, pushSubscription, notificationsEnabled 
+                 FROM users WHERE userId IN (?)`,
+                [teamMemberIds]
+            );
+
+            for (const member of teamMembers) {
+                if (member.pushSubscription && member.notificationsEnabled) {
+                    await sendPushNotification(member.pushSubscription, {
+                        title: '🚫 Команда заблокирована',
+                        body: `Ваша команда заблокирована в "${eventTitle}"`,
+                        url: `/activeTournament.html?id=${eventId}`,
+                        eventId: eventId
+                    });
+                }
+            }
+        } catch (pushError) {
+            console.error('Error sending team block notifications:', pushError);
+        }
+    }
 }
 
 /**

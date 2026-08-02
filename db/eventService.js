@@ -19,6 +19,9 @@ export async function createEvent(creatorId, data) {
     const safeDuration = duration || 2;
     const safeDescription = description || null;
     const safeMaxPlayers = maxPlayers ? Number(maxPlayers) : 40;
+    
+    const safeLevel = (level && level !== 'Любой') ? level : 'Любой';
+    const safeTournamentGender = (tournamentGender && tournamentGender !== 'Любой') ? tournamentGender : 'Любой';
 
     const connection = await pool.getConnection();
     try {
@@ -28,18 +31,15 @@ export async function createEvent(creatorId, data) {
             `INSERT INTO events 
             (creatorId, eventType, title, eventDate, eventTime, duration, format, level, maxPlayers, location, description, accessType)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [creatorId, eventType, title, eventDate, eventTime, safeDuration, format, level, safeMaxPlayers, location, safeDescription, accessType || 'open']
+            [creatorId, eventType, title, eventDate, eventTime, safeDuration, format, safeLevel, safeMaxPlayers, location, safeDescription, accessType || 'open']
         );
 
         const eventId = eventResult.insertId;
 
-        // Создание турнирной записи для событий типа tournament
         if (eventType === 'tournament') {
-            const safeGender = tournamentGender || 'Мужской';
-            const safeTournamentFormat = tournamentFormat || 'Групповой этап + плей-офф';
             await connection.query(
                 `INSERT INTO tournaments (eventId, gender, format, status) VALUES (?, ?, ?, 'registration')`,
-                [eventId, safeGender, safeTournamentFormat]
+                [eventId, safeTournamentGender, tournamentFormat || 'Групповой этап + плей-офф']
             );
         }
 
@@ -53,21 +53,23 @@ export async function createEvent(creatorId, data) {
             );
             const creatorName = creatorRows[0] 
                 ? `${creatorRows[0].name} ${creatorRows[0].surname}`
-                : 'Organizer';
+                : 'Организатор';
 
-            const eventDateTime = `${eventDate} at ${eventTime}`;
+            const eventDateFormatted = new Date(eventDate).toLocaleDateString('ru-RU', {
+                day: 'numeric', month: 'long'
+            });
+            const eventDateTime = `${eventDateFormatted} в ${eventTime.slice(0, 5)}`;
             
             await sendNotificationToAll({
-                title: `🏐 New event: ${title}`,
-                body: `${creatorName} created event "${title}" on ${eventDateTime}`,
+                title: `🏐 Новое событие: ${title}`,
+                body: `${creatorName} создал(а) "${title}" — ${eventDateTime}`,
                 url: `/events.html`,
                 eventId: eventId
             });
             
-            console.log(`✅ Notifications sent for event ${eventId} (${title})`);
+            console.log(`✅ Уведомления отправлены для события ${eventId} (${title})`);
         } catch (pushError) {
-            // Не прерываем создание события при ошибке уведомлений
-            console.error('❌ Failed to send push notifications:', pushError);
+            console.error('❌ Ошибка отправки уведомлений:', pushError);
         }
 
         return { success: true, message: 'Event created', eventId };
@@ -82,7 +84,6 @@ export async function createEvent(creatorId, data) {
 
 /**
  * Получение списка событий с фильтрацией по типу
- * Включает данные организатора, турнирные параметры и количество участников
  */
 export async function getEvents(typeFilter = null) {
     let query = `
@@ -92,11 +93,10 @@ export async function getEvents(typeFilter = null) {
                t.gender AS tournamentGender,
                t.format AS tournamentFormat,
                t.status AS tournamentStatus,
-               COUNT(ep.participantId) AS participantCount
+               0 AS participantCount
         FROM events e
         JOIN users u ON u.userId = e.creatorId
         LEFT JOIN tournaments t ON t.eventId = e.eventId
-        LEFT JOIN eventparticipants ep ON ep.eventId = e.eventId AND ep.status = 'confirmed'
         WHERE 1=1
     `;
     const params = [];
@@ -116,17 +116,48 @@ export async function getEvents(typeFilter = null) {
 
     const [rows] = await pool.query(query, params);
     
-    // Для турниров заменяем participantCount на количество команд
+    const allEventIds = rows.map(r => r.eventId);
+    
+    // Считаем участников для обычных событий
+    const normalEventIds = rows
+        .filter(r => r.eventType !== 'tournament')
+        .map(r => r.eventId);
+    
+    if (normalEventIds.length > 0) {
+        const [participantCounts] = await pool.query(`
+            SELECT eventId, COUNT(*) as count
+            FROM eventparticipants
+            WHERE eventId IN (?)
+            AND status = 'confirmed'
+            GROUP BY eventId
+        `, [normalEventIds]);
+        
+        const countMap = {};
+        participantCounts.forEach(pc => {
+            countMap[pc.eventId] = pc.count;
+        });
+        
+        rows.forEach(row => {
+            if (row.eventType !== 'tournament') {
+                row.participantCount = countMap[row.eventId] || 0;
+            }
+        });
+    }
+    
+    // Считаем команды для турниров (только подтвержденные)
     const tournamentEventIds = rows
         .filter(r => r.eventType === 'tournament')
         .map(r => r.eventId);
     
     if (tournamentEventIds.length > 0) {
         const [teamCounts] = await pool.query(`
-            SELECT eventId, COUNT(*) as teamCount
-            FROM teams
-            WHERE eventId IN (?)
-            GROUP BY eventId
+            SELECT tm.eventId, COUNT(DISTINCT tm.teamId) as teamCount
+            FROM teams tm
+            JOIN teamplayers tp ON tp.teamId = tm.teamId
+            JOIN eventparticipants ep ON ep.userId = tp.userId AND ep.eventId = tm.eventId
+            WHERE tm.eventId IN (?)
+            AND ep.status = 'confirmed'
+            GROUP BY tm.eventId
         `, [tournamentEventIds]);
         
         const teamCountMap = {};
@@ -146,7 +177,6 @@ export async function getEvents(typeFilter = null) {
 
 /**
  * Получение события по ID с полными данными
- * Включает информацию о турнире и количество участников
  */
 export async function getEventById(eventId) {
     const [rows] = await pool.query(
@@ -159,11 +189,25 @@ export async function getEventById(eventId) {
                 t.groupCount,
                 t.advanceCount,
                 t.teamPlacement,
-                COUNT(ep.participantId) AS participantCount
+                CASE 
+                    WHEN e.eventType = 'tournament' THEN (
+                        SELECT COUNT(DISTINCT tm.teamId) 
+                        FROM teams tm
+                        JOIN teamplayers tp ON tp.teamId = tm.teamId
+                        JOIN eventparticipants ep ON ep.userId = tp.userId AND ep.eventId = tm.eventId
+                        WHERE tm.eventId = e.eventId
+                        AND ep.status = 'confirmed'
+                    )
+                    ELSE (
+                        SELECT COUNT(*) 
+                        FROM eventparticipants 
+                        WHERE eventId = e.eventId 
+                        AND status = 'confirmed'
+                    )
+                END AS participantCount
          FROM events e
          JOIN users u ON u.userId = e.creatorId
          LEFT JOIN tournaments t ON t.eventId = e.eventId
-         LEFT JOIN eventparticipants ep ON ep.eventId = e.eventId AND ep.status = 'confirmed'
          WHERE e.eventId = ?
          GROUP BY e.eventId`,
         [eventId]
@@ -173,6 +217,7 @@ export async function getEventById(eventId) {
 
 /**
  * Обновление события и связанных турнирных данных
+ * Отправляет уведомления при изменении статуса
  */
 export async function updateEvent(eventId, data) {
     const {
@@ -180,6 +225,17 @@ export async function updateEvent(eventId, data) {
         maxPlayers, location, description,
         tournamentGender, tournamentFormat
     } = data;
+
+    const safeLevel = (level && level !== 'Любой') ? level : 'Любой';
+    const safeTournamentGender = (tournamentGender && tournamentGender !== 'Любой') ? tournamentGender : 'Любой';
+
+    // Получаем старый статус до обновления
+    const [oldEvent] = await pool.query(
+        'SELECT status, title, eventDate, eventTime FROM events WHERE eventId = ?',
+        [eventId]
+    );
+    const oldStatus = oldEvent[0]?.status;
+    const eventTitle = oldEvent[0]?.title;
 
     const connection = await pool.getConnection();
     try {
@@ -191,21 +247,55 @@ export async function updateEvent(eventId, data) {
                 format=?, level=?, maxPlayers=?, location=?,
                 description=?, updatedAt=NOW()
              WHERE eventId=?`,
-            [status, eventDate, eventTime, duration, format, level,
+            [status, eventDate, eventTime, duration, format, safeLevel,
              maxPlayers, location, description || null, eventId]
         );
 
-        // Обновление турнирных данных при наличии
         if (tournamentGender || tournamentFormat) {
             await connection.query(
                 `UPDATE tournaments SET
                     gender=?, format=?
                  WHERE eventId=?`,
-                [tournamentGender || 'Мужской', tournamentFormat || '', eventId]
+                [safeTournamentGender, tournamentFormat || '', eventId]
             );
         }
 
         await connection.commit();
+
+        // Уведомления при изменении статуса
+        if (status !== oldStatus) {
+            try {
+                if (status === 'cancelled') {
+                    // Событие отменено
+                    const eventDateFormatted = eventDate 
+                        ? new Date(eventDate).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })
+                        : '';
+                    
+                    await sendNotificationToAll({
+                        title: '❌ Событие отменено',
+                        body: `"${eventTitle}" отменено организатором${eventDateFormatted ? ` (${eventDateFormatted})` : ''}`,
+                        url: `/events.html`,
+                        eventId: eventId
+                    });
+                } else if (status === 'confirmed' && oldStatus === 'pending') {
+                    // Событие подтверждено
+                    const eventDateFormatted = eventDate 
+                        ? new Date(eventDate).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })
+                        : '';
+                    const timeStr = eventTime ? eventTime.slice(0, 5) : '';
+                    
+                    await sendNotificationToAll({
+                        title: '✅ Событие подтверждено!',
+                        body: `"${eventTitle}" состоится ${eventDateFormatted}${timeStr ? ` в ${timeStr}` : ''}`,
+                        url: `/events.html`,
+                        eventId: eventId
+                    });
+                }
+            } catch (pushError) {
+                console.error('Ошибка отправки уведомлений об изменении статуса:', pushError);
+            }
+        }
+
         return { success: true };
     } catch (error) {
         await connection.rollback();

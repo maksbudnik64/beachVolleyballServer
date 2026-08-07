@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getTournamentBracket, getMatchesByEvent, updateMatch, createPlayoffMatches } from '../db/matchService.js';
+import { getTournamentBracket, getMatchesByEvent, updateMatch, createPlayoffMatches, getMatchSets, getMatchSetsForMatches } from '../db/matchService.js';
 import { updateTeamPoints } from '../db/groupService.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireEventOrganizer } from '../middleware/eventAccess.js';
@@ -63,6 +63,24 @@ matchRouter.post('/playoff', requireAuth, requireEventOrganizer(), asyncHandler(
         req.user.userId
     );
     res.status(result.success ? 200 : 400).json(result);
+}));
+
+/** Получение сетов матча */
+matchRouter.get('/:matchId/sets', asyncHandler(async (req, res) => {
+    const sets = await getMatchSets(req.params.matchId);
+    res.json({ success: true, sets });
+}));
+
+/** Получение сетов для нескольких матчей */
+matchRouter.get('/sets', asyncHandler(async (req, res) => {
+    const matchIds = req.query.matchIds;
+    if (!matchIds) {
+        return res.json({ success: true, setsMap: {} });
+    }
+    
+    const ids = matchIds.split(',').map(Number).filter(id => !isNaN(id));
+    const setsMap = await getMatchSetsForMatches(ids);
+    res.json({ success: true, setsMap });
 }));
 
 export default matchRouter;
